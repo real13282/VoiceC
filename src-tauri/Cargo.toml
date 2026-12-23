@@ -1,0 +1,29 @@
+[package]
+name = "voicec"
+version = "0.1.0"
+edition = "2021"
+description = "Cambiador de voz en tiempo real de baja latencia con Tauri v2, Rust y Signalsmith Stretch"
+
+[lib]
+name = "voicec_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+cc = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cpal = "0.15"
+ringbuf = "0.4"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2

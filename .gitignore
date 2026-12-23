@@ -1,0 +1,16 @@
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# OS / Editor / Logs
+.DS_Store
+Thumbs.db
+*.log
+*.pdb
+.vscode/
+.idea/

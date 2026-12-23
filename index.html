@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VoiceC — Cambiador de Voz en Tiempo Real</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top Studio Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <div>
+            <h1>VoiceC</h1>
+            <p class="subtitle">DSP en tiempo real · Rust + Signalsmith Stretch</p>
+          </div>
+        </div>
+
+        <div class="meters-cluster" aria-label="Medidores en vivo">
+          <div class="meter-row">
+            <span class="meter-label">IN</span>
+            <div class="meter-track"><div id="vu-in" class="meter-fill in"></div></div>
+            <span id="vu-in-db" class="meter-db">-∞</span>
+          </div>
+          <div class="meter-row">
+            <span class="meter-label">OUT</span>
+            <div class="meter-track"><div id="vu-out" class="meter-fill out"></div></div>
+            <span id="vu-out-db" class="meter-db">-∞</span>
+          </div>
+          <div class="led-strip">
+            <span class="led-item"><i id="led-gate" class="led"></i> Gate</span>
+            <span class="led-item"><i id="led-lim" class="led warn"></i> Limit <span id="lim-gr">0.0</span> dB</span>
+            <span class="led-item"><i id="led-stretch" class="led accent"></i> Formants</span>
+          </div>
+        </div>
+
+        <div class="telemetry-badges">
+          <div class="stat-pill"><span class="stat-k">Latencia</span><span id="stat-latency" class="stat-v">-- ms</span></div>
+          <div class="stat-pill"><span class="stat-k">SR</span><span id="stat-sr" class="stat-v">48 kHz</span></div>
+          <div class="stat-pill"><span class="stat-k">Buffer</span><span id="stat-buf" class="stat-v">256</span></div>
+          <div class="stat-pill"><span class="stat-k">XRuns</span><span id="stat-xruns" class="stat-v">0</span></div>
+        </div>
+
+        <div class="transport">
+          <button id="btn-bypass" class="btn btn-ghost" title="Comparar con la voz original sin procesar">
+            Bypass
+          </button>
+          <button id="btn-power" class="btn btn-primary">
+            <span class="dot"></span>
+            <span id="btn-power-text">Iniciar Motor</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Audio Routing Bar -->
+      <section class="routing-bar">
+        <div class="route-field">
+          <label for="sel-input">Micrófono físico</label>
+          <select id="sel-input"></select>
+        </div>
+
+        <div class="route-field">
+          <label for="sel-output">
+            Salida principal
+            <span id="badge-vbcable" class="chip chip-ok hidden">VB-CABLE</span>
+          </label>
+          <select id="sel-output"></select>
+        </div>
+
+        <div class="route-field route-monitor">
+          <label for="sel-monitor">Audífonos (monitoreo)</label>
+          <div class="monitor-controls">
+            <select id="sel-monitor"></select>
+            <button id="btn-monitor-toggle" class="btn-chip" title="Activar/silenciar monitoreo en vivo">
+              Monitor OFF
+            </button>
+          </div>
+          <div class="mini-slider">
+            <span>Vol</span>
+            <input id="p-monitorGainDb" data-param="monitorGainDb" data-default="-6" data-unit=" dB" data-decimals="1" type="range" min="-48" max="12" step="0.5" value="-6" />
+            <span id="val-monitorGainDb" class="val-mini">-6.0 dB</span>
+          </div>
+        </div>
+
+        <div class="route-field route-buf">
+          <label for="sel-buffer">Buffer</label>
+          <select id="sel-buffer">
+            <option value="128">128 smp (2.7 ms)</option>
+            <option value="256" selected>256 smp (5.3 ms)</option>
+            <option value="512">512 smp (10.7 ms)</option>
+          </select>
+        </div>
+
+        <button id="btn-refresh" class="btn btn-icon" title="Refrescar dispositivos de audio" aria-label="Refrescar dispositivos">
+          ↻
+        </button>
+      </section>
+
+      <!-- VB-CABLE Notice -->
+      <div id="vbcable-banner" class="notice-banner hidden">
+        <span>
+          <strong>Tip de enrutamiento:</strong> No se detectó un cable virtual (VB-CABLE). Para enviar tu voz a Discord, OBS o juegos instala
+          <em>VB-CABLE</em> (vb-audio.com) y elige <code>CABLE Input</code> como salida principal. Mientras tanto puedes probar en tus audífonos.
+        </span>
+        <button id="btn-dismiss-banner" class="btn-dismiss" aria-label="Cerrar aviso">✕</button>
+      </div>
+
+      <!-- Error / Info Toast -->
+      <div id="toast" class="toast hidden" role="status"></div>
+
+      <!-- Signal Flow Bar -->
+      <section class="presets-strip">
+        <div class="presets-header">
+          <span class="section-label">Presets de voz</span>
+          <span class="flow-hint">Mic → Gate/Comp → Pitch+Formants → EQ → Ring Mod → Dist → Delay/Reverb → Limitador</span>
+        </div>
+        <div id="presets-grid" class="presets-grid"></div>
+      </section>
+
+      <!-- Modular DSP Rack -->
+      <main class="rack-grid">
+        <!-- Module 1: Noise Gate & Compressor -->
+        <section class="rack-module" data-module="gate">
+          <div class="module-head">
+            <div>
+              <h2>1 · Dinámica</h2>
+              <span class="mod-sub">Noise Gate &amp; Compresor</span>
+            </div>
+            <div class="head-toggles">
+              <label class="switch" title="Activar Noise Gate">
+                <input id="t-gateEnabled" data-toggle="gateEnabled" type="checkbox" checked />
+                <span>Gate</span>
+              </label>
+              <label class="switch" title="Activar Compresor">
+                <input id="t-compEnabled" data-toggle="compEnabled" type="checkbox" checked />
+                <span>Comp</span>
+              </label>
+            </div>
+          </div>
+          <div class="controls-list">
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Umbral Gate</span><span id="val-gateThresholdDb" class="val">-48.0 dB</span></div>
+              <input data-param="gateThresholdDb" data-default="-48" data-unit=" dB" data-decimals="1" type="range" min="-80" max="-5" step="0.5" value="-48" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Attack Gate</span><span id="val-gateAttackMs" class="val">4.0 ms</span></div>
+              <input data-param="gateAttackMs" data-default="4" data-unit=" ms" data-decimals="1" type="range" min="0.5" max="50" step="0.5" value="4" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Release Gate</span><span id="val-gateReleaseMs" class="val">140 ms</span></div>
+              <input data-param="gateReleaseMs" data-default="140" data-unit=" ms" data-decimals="0" type="range" min="10" max="500" step="5" value="140" />
+            </div>
+            <div class="divider"></div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Umbral Comp</span><span id="val-compThresholdDb" class="val">-18.0 dB</span></div>
+              <input data-param="compThresholdDb" data-default="-18" data-unit=" dB" data-decimals="1" type="range" min="-48" max="0" step="0.5" value="-18" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Ratio</span><span id="val-compRatio" class="val">3.0:1</span></div>
+              <input data-param="compRatio" data-default="3" data-unit=":1" data-decimals="1" type="range" min="1" max="20" step="0.5" value="3" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Module 2: Pitch + Formants (Signalsmith Stretch) -->
+        <section class="rack-module rack-featured" data-module="pitch">
+          <div class="module-head">
+            <div>
+              <h2>2 · Pitch + Formantes</h2>
+              <span class="mod-sub">Signalsmith Stretch (C++ RT)</span>
+            </div>
+            <label class="switch">
+              <input id="t-pitchEnabled" data-toggle="pitchEnabled" type="checkbox" />
+              <span>ON</span>
+            </label>
+          </div>
+          <div class="controls-list">
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Tono (Pitch)</span><span id="val-pitchSemitones" class="val">0.0 st</span></div>
+              <input data-param="pitchSemitones" data-default="0" data-unit=" st" data-decimals="1" data-signed="true" type="range" min="-12" max="12" step="0.1" value="0" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Formantes (Garganta)</span><span id="val-formantSemitones" class="val">0.0 st</span></div>
+              <input data-param="formantSemitones" data-default="0" data-unit=" st" data-decimals="1" data-signed="true" type="range" min="-12" max="12" step="0.1" value="0" />
+            </div>
+            <div class="inline-options">
+              <label class="check-pill">
+                <input id="t-formantCompensate" data-toggle="formantCompensate" type="checkbox" checked />
+                <span>Compensar Pitch</span>
+              </label>
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Modo de procesamiento</span></div>
+              <div class="seg-group" role="group" aria-label="Calidad Signalsmith">
+                <button type="button" class="seg-btn active" data-quality="0">Baja latencia</button>
+                <button type="button" class="seg-btn" data-quality="1">Alta calidad</button>
+              </div>
+            </div>
+            <p class="module-tip">
+              Al desactivar o dejar ambos en <code>0.0 st</code>, el módulo se salta automáticamente con <strong>0 ms</strong> de latencia extra.
+            </p>
+          </div>
+        </section>
+
+        <!-- Module 3: Filters & 3-band EQ -->
+        <section class="rack-module" data-module="eq">
+          <div class="module-head">
+            <div>
+              <h2>3 · Filtros &amp; EQ</h2>
+              <span class="mod-sub">Biquad RBJ (HPF / LPF / 3 Bandas)</span>
+            </div>
+            <label class="switch">
+              <input id="t-eqEnabled" data-toggle="eqEnabled" type="checkbox" checked />
+              <span>ON</span>
+            </label>
+          </div>
+          <div class="controls-list">
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Paso Alto (HPF)</span><span id="val-hpfFreqHz" class="val">80 Hz</span></div>
+              <input data-param="hpfFreqHz" data-default="80" data-unit=" Hz" data-decimals="0" type="range" min="20" max="4000" step="10" value="80" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Paso Bajo (LPF)</span><span id="val-lpfFreqHz" class="val">16000 Hz</span></div>
+              <input data-param="lpfFreqHz" data-default="16000" data-unit=" Hz" data-decimals="0" type="range" min="400" max="20000" step="50" value="16000" />
+            </div>
+            <div class="divider"></div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Graves (160 Hz)</span><span id="val-eqLowDb" class="val">0.0 dB</span></div>
+              <input data-param="eqLowDb" data-default="0" data-unit=" dB" data-decimals="1" data-signed="true" type="range" min="-15" max="15" step="0.5" value="0" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Medios (1.2 kHz)</span><span id="val-eqMidDb" class="val">+1.0 dB</span></div>
+              <input data-param="eqMidDb" data-default="0" data-unit=" dB" data-decimals="1" data-signed="true" type="range" min="-15" max="15" step="0.5" value="1" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Agudos (5.5 kHz)</span><span id="val-eqHighDb" class="val">+1.5 dB</span></div>
+              <input data-param="eqHighDb" data-default="0" data-unit=" dB" data-decimals="1" data-signed="true" type="range" min="-15" max="15" step="0.5" value="1.5" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Module 4: Ring Modulator + Bitcrusher/WaveShaper -->
+        <section class="rack-module" data-module="mod">
+          <div class="module-head">
+            <div>
+              <h2>4 · Modulación &amp; Dist</h2>
+              <span class="mod-sub">Ring Mod · Bitcrusher · WaveShaper</span>
+            </div>
+            <div class="head-toggles">
+              <label class="switch">
+                <input id="t-ringEnabled" data-toggle="ringEnabled" type="checkbox" />
+                <span>Ring</span>
+              </label>
+              <label class="switch">
+                <input id="t-distEnabled" data-toggle="distEnabled" type="checkbox" />
+                <span>Dist</span>
+              </label>
+            </div>
+          </div>
+          <div class="controls-list">
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Ring Freq (Robot)</span><span id="val-ringFreqHz" class="val">90 Hz</span></div>
+              <input data-param="ringFreqHz" data-default="90" data-unit=" Hz" data-decimals="0" type="range" min="10" max="1000" step="1" value="90" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Ring Mix</span><span id="val-ringMix" class="val">70%</span></div>
+              <input data-param="ringMix" data-default="0.7" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="1" step="0.01" value="0.7" />
+            </div>
+            <div class="divider"></div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Bit Depth</span><span id="val-bitDepth" class="val">12 bit</span></div>
+              <input data-param="bitDepth" data-default="12" data-unit=" bit" data-decimals="0" type="range" min="2" max="16" step="1" value="12" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Downsample</span><span id="val-downsample" class="val">1.0×</span></div>
+              <input data-param="downsample" data-default="1" data-unit="×" data-decimals="1" type="range" min="1" max="24" step="0.5" value="1" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Drive (WaveShaper)</span><span id="val-drive" class="val">1.5×</span></div>
+              <input data-param="drive" data-default="1.5" data-unit="×" data-decimals="1" type="range" min="1" max="20" step="0.1" value="1.5" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Dist Mix</span><span id="val-distMix" class="val">50%</span></div>
+              <input data-param="distMix" data-default="0.5" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="1" step="0.01" value="0.5" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Module 5: Space (Delay & Reverb) + Master -->
+        <section class="rack-module" data-module="space">
+          <div class="module-head">
+            <div>
+              <h2>5 · Espacio &amp; Master</h2>
+              <span class="mod-sub">Delay · Reverb · Mezcla final</span>
+            </div>
+            <label class="switch">
+              <input id="t-spaceEnabled" data-toggle="spaceEnabled" type="checkbox" />
+              <span>ON</span>
+            </label>
+          </div>
+          <div class="controls-list">
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Delay</span><span id="val-delayMs" class="val">180 ms</span></div>
+              <input data-param="delayMs" data-default="180" data-unit=" ms" data-decimals="0" type="range" min="10" max="800" step="5" value="180" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Delay Feedback</span><span id="val-delayFeedback" class="val">25%</span></div>
+              <input data-param="delayFeedback" data-default="0.25" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="0.78" step="0.01" value="0.25" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Delay Mix</span><span id="val-delayMix" class="val">0%</span></div>
+              <input data-param="delayMix" data-default="0" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="1" step="0.01" value="0" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Reverb Tamaño</span><span id="val-reverbSize" class="val">55%</span></div>
+              <input data-param="reverbSize" data-default="0.55" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0.1" max="0.98" step="0.01" value="0.55" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Reverb Amortiguación</span><span id="val-reverbDamping" class="val">45%</span></div>
+              <input data-param="reverbDamping" data-default="0.45" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="0.95" step="0.01" value="0.45" />
+            </div>
+            <div class="ctrl">
+              <div class="ctrl-top"><span>Reverb Mix</span><span id="val-reverbMix" class="val">0%</span></div>
+              <input data-param="reverbMix" data-default="0" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="1" step="0.01" value="0" />
+            </div>
+            <div class="divider"></div>
+            <div class="master-grid">
+              <div class="ctrl">
+                <div class="ctrl-top"><span>Entrada</span><span id="val-inputGainDb" class="val">0.0 dB</span></div>
+                <input data-param="inputGainDb" data-default="0" data-unit=" dB" data-decimals="1" data-signed="true" type="range" min="-24" max="24" step="0.5" value="0" />
+              </div>
+              <div class="ctrl">
+                <div class="ctrl-top"><span>Salida</span><span id="val-outputGainDb" class="val">0.0 dB</span></div>
+                <input data-param="outputGainDb" data-default="0" data-unit=" dB" data-decimals="1" data-signed="true" type="range" min="-24" max="24" step="0.5" value="0" />
+              </div>
+              <div class="ctrl">
+                <div class="ctrl-top"><span>Dry / Wet</span><span id="val-dryWet" class="val">100%</span></div>
+                <input data-param="dryWet" data-default="1" data-scale="100" data-unit="%" data-decimals="0" type="range" min="0" max="1" step="0.01" value="1" />
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
